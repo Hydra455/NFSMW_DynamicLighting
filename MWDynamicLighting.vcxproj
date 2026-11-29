@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations"><ProjectConfiguration Include="Release|Win32"><Configuration>Release</Configuration><Platform>Win32</Platform></ProjectConfiguration></ItemGroup>
+  <PropertyGroup Label="Globals"><ProjectGuid>{B8C5897B-DB99-4D10-961A-0B313A3E0732}</ProjectGuid><Keyword>Win32Proj</Keyword><WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion></PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration"><ConfigurationType>DynamicLibrary</ConfigurationType><UseDebugLibraries>false</UseDebugLibraries><PlatformToolset>v145</PlatformToolset><CharacterSet>Unicode</CharacterSet></PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup><OutDir>$(ProjectDir)dist\scripts\</OutDir><IntDir>$(ProjectDir)obj\</IntDir><TargetExt>.asi</TargetExt></PropertyGroup>
+  <ItemDefinitionGroup><ClCompile><WarningLevel>Level4</WarningLevel><LanguageStandard>stdcpp17</LanguageStandard><RuntimeLibrary>MultiThreaded</RuntimeLibrary><PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile><Link><AdditionalDependencies>d3d9.lib;d3dcompiler.lib;dxguid.lib;uuid.lib;%(AdditionalDependencies)</AdditionalDependencies><SubSystem>Windows</SubSystem></Link><PostBuildEvent><Command>copy /Y "$(ProjectDir)MWDynamicLighting.ini" "$(OutDir)MWDynamicLighting.ini"
+if not exist "$(OutDir)MWDynamicLighting.Areas.ini" copy /Y "$(ProjectDir)MWDynamicLighting.Areas.ini" "$(OutDir)MWDynamicLighting.Areas.ini"
+if not exist "$(OutDir)MWDynamicLighting" mkdir "$(OutDir)MWDynamicLighting"
+copy /Y "$(ProjectDir)Shaders\*.hlsl" "$(OutDir)MWDynamicLighting\"
+copy /Y "$(ProjectDir)Shaders\StreetLights.csv" "$(OutDir)MWDynamicLighting\"
+copy /Y "$(ProjectDir)Shaders\Moon.dds" "$(OutDir)MWDynamicLighting\"
+if not exist "$(OutDir)MWDynamicLighting\NightWindows" mkdir "$(OutDir)MWDynamicLighting\NightWindows"
+copy /Y "$(ProjectDir)Shaders\NightWindows\*.dds" "$(OutDir)MWDynamicLighting\NightWindows\"
+if not exist "$(OutDir)MWDynamicLighting\SkySun" mkdir "$(OutDir)MWDynamicLighting\SkySun"
+copy /Y "$(ProjectDir)Shaders\SkySun\*.dds" "$(OutDir)MWDynamicLighting\SkySun\"</Command></PostBuildEvent></ItemDefinitionGroup>
+  <ItemGroup><ClCompile Include="Lighting.cpp" /><ClInclude Include="NativeShadowControl.h" /><ClInclude Include="BuildingWindows.h" /><ClInclude Include="WindowTextures.h" /><ClInclude Include="WindowMasks.h" /><None Include="Shaders\BuildingWindowPS.hlsl" /><None Include="Tools\ExtractWindowTextures.py" /></ItemGroup>
+  <ItemGroup><None Include="Tools\BuildNightWindowTextures.py" /><None Include="Shaders\NightWindows\*.dds" /></ItemGroup>
+  <ItemGroup><ClInclude Include="DeviceForwarder.h" /><ClInclude Include="NativeTimeOfDay.h" /><ClInclude Include="VehicleMaterial.h" /><ClInclude Include="SunVisibility.h" /><ClInclude Include="NativeLampState.h" /><ClInclude Include="NativeHeadlights.h" /><None Include="MWDynamicLighting.ini" /><None Include="README.md" /><None Include="Shaders\PointLightVS.hlsl" /><None Include="Shaders\PointLightPS.hlsl" /><None Include="Shaders\VehicleLightPS.hlsl" /><None Include="Shaders\HeadlightPS.hlsl" /><None Include="Shaders\HeadlightCommon.hlsl" /><None Include="Shaders\TestTint.hlsl" /><None Include="Shaders\LampFlarePS.hlsl" /><None Include="Shaders\StreetLights.csv" /><None Include="Tools\ExtractStreetLights.py" /></ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="SavedLights.h" />
+    <ClInclude Include="AreaLighting.h" />
+    <ClInclude Include="NativeVisualLook.h" />
+    <ClInclude Include="SkyDiagnostics.h" />
+    <ClInclude Include="SkySun.h" />
+    <None Include="Shaders\SkySun\*.dds" />
+    <None Include="Tools\BuildSkySunTextures.py" />
+    <None Include="Tools\SupplementStreetLights.py" />
+    <None Include="Tools\ExtractBuildingEmissive.py" />
+    <None Include="Tools\BuildEmissiveSpill.py" />
+    <None Include="Tools\UpdateNeonColors.py" />
+    <ClInclude Include="BuildingEmissiveTextures.h" />
+    <ClInclude Include="BuildingEmissionClock.h" />
+    <ClInclude Include="LightSelection.h" />
+    <ClInclude Include="MoonMath.h" />
+    <ClInclude Include="FrontendLightingMath.h" />
+    <ClInclude Include="FrontendLighting.h" />
+    <ClInclude Include="RearLightMath.h" />
+    <None Include="Tools\TestRearLightMath.cpp" />
+    <None Include="Tools\TestFrontendLighting.cpp" />
+    <ClInclude Include="MoonSky.h" />
+    <None Include="Shaders\MoonPS.hlsl" />
+    <None Include="Shaders\Moon.dds" />
+    <None Include="Tools\BuildMoonTexture.py" />
+    <None Include="Tools\TestMoonMath.cpp" />
+    <None Include="Tools\TestLightSelection.cpp" />
+    <None Include="Tools\TestBuildingEmissionClock.cpp" />
+    <None Include="Shaders\BuildingEmissiveVS.hlsl" />
+    <None Include="Shaders\BuildingEmissivePS.hlsl" />
+    <None Include="MWDynamicLighting.Areas.ini" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>
