@@ -133,7 +133,7 @@ template<class Call> void ReplayBuildingEmissive(IDirect3DDevice9* d,const Shade
     const bool advertisement=record.mode==EmissiveMode::Advertisement||shop||concession;
     const bool park=record.mode==EmissiveMode::WheelTrim||record.mode==EmissiveMode::CoasterTrim||concession;
     if(vertexNeon&&!color){++emissiveLayoutRejected;return;}
-    const float strength=shop?cfg.shopEmission:park?cfg.parkEmission:advertisement?cfg.billboardEmission:vertexNeon?cfg.neonEmission:cfg.animatedEmission;
+    const float strength=(shop?cfg.shopEmission:park?cfg.parkEmission:advertisement?cfg.billboardEmission:vertexNeon?cfg.neonEmission:cfg.animatedEmission)*X360Gain(x360EmissionGain);
     if(strength<.005f)return;
     DWORD depth=0,write=0,channels=0,alphaTest=0,stencil=0;
     if(FAILED(d->GetRenderState(D3DRS_ZENABLE,&depth))||depth!=D3DZB_TRUE||
@@ -172,7 +172,7 @@ template<class Call> void ReplayBuildingWindow(IDirect3DDevice9* d,const ShaderI
     auto art=LoadNightWindowArt(d,match-1);
     if(!art)return;
     float gain=std::max(1.f,cfg.windowIntensity);
-    const float color[4]{cfg.windowColor[0]*gain,cfg.windowColor[1]*gain,cfg.windowColor[2]*gain,windowFactor*std::min(1.f,cfg.windowIntensity)};
+    const float color[4]{cfg.windowColor[0]*gain,cfg.windowColor[1]*gain,cfg.windowColor[2]*gain,windowFactor*std::min(1.f,cfg.windowIntensity)*X360Gain(x360EmissionGain)};
     const float clipBias[4]{cfg.relaxedReplayDepth&&cfg.clipReplayBias?cfg.worldDepthBias:0.f,0,0,0};
     ReplayState state(d,cfg.fastState,false,1);
     if(!state.Capture())return;

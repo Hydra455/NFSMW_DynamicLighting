@@ -16,7 +16,7 @@ public:
     ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
     ULONG STDMETHODCALLTYPE Release() override {
         ULONG n=--refs;
-        if (!n) { SkySun::Clear(); SkyDiagnostics::Clear(); NativeVisualLook::Clear(); OnDeviceDestroyed(real); real->Release(); delete this; }
+        if (!n) { X360Sun::Clear(); SkySun::Clear(); SkyDiagnostics::Clear(); NativeVisualLook::Clear(); OnDeviceDestroyed(real); real->Release(); delete this; }
         return n;
     }
 #define FWD(ret,name,args,call) ret STDMETHODCALLTYPE name args override { return real->name call; }
@@ -34,7 +34,7 @@ public:
     HR(CreateAdditionalSwapChain,(D3DPRESENT_PARAMETERS* a,IDirect3DSwapChain9** b),(a,b))
     HR(GetSwapChain,(UINT a,IDirect3DSwapChain9** b),(a,b))
     FWD(UINT,GetNumberOfSwapChains,(),())
-    HRESULT STDMETHODCALLTYPE Reset(D3DPRESENT_PARAMETERS* a) override { Log("Wrapper Reset requested"); sceneOpen=false; ResetDrawBudgets(); ClearLightSlots(); ClearFlareBuffer(); ClearMoonTexture(); ClearRainShaders(); SkySun::Clear(); SkyDiagnostics::Clear(); NativeVisualLook::Clear(); ClearBounds(); references.clear(); stableReferences.clear();frameVehicleReferences.clear(); flaredTargets.clear(); ClearHeadlights(); NativeShadows::Clear(); HRESULT hr=real->Reset(a); if (SUCCEEDED(hr)) RefreshTargets(real); Log("Wrapper Reset result=%08X",static_cast<unsigned>(hr)); return hr; }
+    HRESULT STDMETHODCALLTYPE Reset(D3DPRESENT_PARAMETERS* a) override { X360Sun::Clear(); Log("Wrapper Reset requested"); sceneOpen=false; ResetDrawBudgets(); ClearLightSlots(); ClearFlareBuffer(); ClearMoonTexture(); ClearRainShaders(); SkySun::Clear(); SkyDiagnostics::Clear(); NativeVisualLook::Clear(); ClearBounds(); references.clear(); stableReferences.clear();frameVehicleReferences.clear(); flaredTargets.clear(); ClearHeadlights(); NativeShadows::Clear(); HRESULT hr=real->Reset(a); if (SUCCEEDED(hr)) RefreshTargets(real); Log("Wrapper Reset result=%08X",static_cast<unsigned>(hr)); return hr; }
     HRESULT STDMETHODCALLTYPE Present(const RECT* a,const RECT* b,HWND c,const RGNDATA* d) override { ++counters.present; ReportFrame(); FinalizeViews(); FinalizeNativeLighting(); FinalizeHeadlights(); FinalizeNativeFlareLights(); FinalizeSirens(); ++frameIndex; Report(); ResetDrawBudgets(); HRESULT hr=real->Present(a,b,c,d); if(SUCCEEDED(hr)&&!sceneOpen)SkyDiagnostics::Process(real);return hr; }
     HR(GetBackBuffer,(UINT a,UINT b,D3DBACKBUFFER_TYPE c,IDirect3DSurface9** d),(a,b,c,d))
     HR(GetRasterStatus,(UINT a,D3DRASTER_STATUS* b),(a,b))
@@ -93,7 +93,7 @@ public:
     HR(SetClipStatus,(const D3DCLIPSTATUS9* a),(a))
     HR(GetClipStatus,(D3DCLIPSTATUS9* a),(a))
     HR(GetTexture,(DWORD a,IDirect3DBaseTexture9** b),(a,b))
-    HR(SetTexture,(DWORD a,IDirect3DBaseTexture9* b),(a,b))
+    HRESULT STDMETHODCALLTYPE SetTexture(DWORD a,IDirect3DBaseTexture9* b) override {HRESULT hr=real->SetTexture(a,b);if(SUCCEEDED(hr))X360Sun::Observe(a,b);return hr;}
     HR(GetTextureStageState,(DWORD a,D3DTEXTURESTAGESTATETYPE b,DWORD* c),(a,b,c))
     HR(SetTextureStageState,(DWORD a,D3DTEXTURESTAGESTATETYPE b,DWORD c),(a,b,c))
     HR(GetSamplerState,(DWORD a,D3DSAMPLERSTATETYPE b,DWORD* c),(a,b,c))
@@ -110,17 +110,19 @@ public:
     HR(SetNPatchMode,(float a),(a))
     FWD(float,GetNPatchMode,(),())
     HRESULT STDMETHODCALLTYPE DrawPrimitive(D3DPRIMITIVETYPE a,UINT b,UINT c) override {
+        X360Sun::Scope sun(real);
         if(NativeTOD::IsFrontend())return NativeVisualLook::Draw(real,[&]{return FrontendLighting::Draw(real,[&]{return real->DrawPrimitive(a,b,c);});});
         ++counters.dp; Report(); HRESULT hr=SkyDiagnostics::Draw(real,c,[&]{return NativeVisualLook::Draw(real,[&]{return NativeShadows::Draw(real,[&]{return real->DrawPrimitive(a,b,c);});});});
         if (SUCCEEDED(hr)){if(c)ObserveRainDraw(real);Replay(real,a,[&]{return real->DrawPrimitive(a,b,c);});} return hr;
     }
     HRESULT STDMETHODCALLTYPE DrawIndexedPrimitive(D3DPRIMITIVETYPE a,INT b,UINT c,UINT d,UINT e,UINT f) override {
+        X360Sun::Scope sun(real);
         if(NativeTOD::IsFrontend())return NativeVisualLook::Draw(real,[&]{return FrontendLighting::Draw(real,[&]{return real->DrawIndexedPrimitive(a,b,c,d,e,f);});});
         ++counters.dip; Report(); HRESULT hr=SkyDiagnostics::Draw(real,f,[&]{return NativeVisualLook::Draw(real,[&]{return NativeShadows::Draw(real,[&]{return real->DrawIndexedPrimitive(a,b,c,d,e,f);});});});
         if (SUCCEEDED(hr)){if(f)ObserveRainDraw(real);Replay(real,a,[&]{return real->DrawIndexedPrimitive(a,b,c,d,e,f);},b,c,d);} return hr;
     }
-    HRESULT STDMETHODCALLTYPE DrawPrimitiveUP(D3DPRIMITIVETYPE a,UINT b,const void* c,UINT d) override { if(NativeTOD::IsFrontend())return NativeVisualLook::Draw(real,[&]{return real->DrawPrimitiveUP(a,b,c,d);}); HRESULT hr=SkyDiagnostics::Draw(real,b,[&]{return NativeVisualLook::Draw(real,[&]{return NativeShadows::Draw(real,[&]{return real->DrawPrimitiveUP(a,b,c,d);});});});if(SUCCEEDED(hr)&&b)ObserveRainDraw(real);return hr; }
-    HRESULT STDMETHODCALLTYPE DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE a,UINT b,UINT c,UINT d,const void* e,D3DFORMAT f,const void* g,UINT h) override { if(NativeTOD::IsFrontend())return NativeVisualLook::Draw(real,[&]{return real->DrawIndexedPrimitiveUP(a,b,c,d,e,f,g,h);}); HRESULT hr=SkyDiagnostics::Draw(real,d,[&]{return NativeVisualLook::Draw(real,[&]{return NativeShadows::Draw(real,[&]{return real->DrawIndexedPrimitiveUP(a,b,c,d,e,f,g,h);});});});if(SUCCEEDED(hr)&&d)ObserveRainDraw(real);return hr; }
+    HRESULT STDMETHODCALLTYPE DrawPrimitiveUP(D3DPRIMITIVETYPE a,UINT b,const void* c,UINT d) override { X360Sun::Scope sun(real); if(NativeTOD::IsFrontend())return NativeVisualLook::Draw(real,[&]{return real->DrawPrimitiveUP(a,b,c,d);}); HRESULT hr=SkyDiagnostics::Draw(real,b,[&]{return NativeVisualLook::Draw(real,[&]{return NativeShadows::Draw(real,[&]{return real->DrawPrimitiveUP(a,b,c,d);});});});if(SUCCEEDED(hr)&&b)ObserveRainDraw(real);return hr; }
+    HRESULT STDMETHODCALLTYPE DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE a,UINT b,UINT c,UINT d,const void* e,D3DFORMAT f,const void* g,UINT h) override { X360Sun::Scope sun(real); if(NativeTOD::IsFrontend())return NativeVisualLook::Draw(real,[&]{return real->DrawIndexedPrimitiveUP(a,b,c,d,e,f,g,h);}); HRESULT hr=SkyDiagnostics::Draw(real,d,[&]{return NativeVisualLook::Draw(real,[&]{return NativeShadows::Draw(real,[&]{return real->DrawIndexedPrimitiveUP(a,b,c,d,e,f,g,h);});});});if(SUCCEEDED(hr)&&d)ObserveRainDraw(real);return hr; }
     HR(ProcessVertices,(UINT a,UINT b,UINT c,IDirect3DVertexBuffer9* d,IDirect3DVertexDeclaration9* e,DWORD f),(a,b,c,d,e,f))
     HR(CreateVertexDeclaration,(const D3DVERTEXELEMENT9* a,IDirect3DVertexDeclaration9** b),(a,b))
     HR(SetVertexDeclaration,(IDirect3DVertexDeclaration9* a),(a))

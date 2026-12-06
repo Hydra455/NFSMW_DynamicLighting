@@ -25,6 +25,7 @@
 #include "MoonMath.h"
 #include "FrontendLightingMath.h"
 #include "RearLightMath.h"
+#include "X360ShaderCatalog.h"
 
 namespace {
 struct MatrixInfo { int reg = -1; bool columns = false; };
@@ -183,6 +184,13 @@ std::unordered_map<IDirect3DVertexShader9*, ShaderInfo> objectCache;
 std::unordered_set<uint32_t> worldHashes;
 std::unordered_set<uint32_t> emissiveHashes;
 std::unordered_set<uint32_t> carHashes;
+bool x360Active=false;
+float x360WorldGain=.72f,x360VehicleGain=.82f,x360HeadGain=.75f,x360FlareGain=.70f,x360EmissionGain=.78f;
+float x360NightTint[3]{.80f,.90f,1.15f};
+float X360Gain(float value){return x360Active?value:1.f;}
+struct X360Receiver {ShaderInfo info;bool car;};
+std::unordered_map<uint64_t,X360Receiver> x360Receivers;
+std::unordered_set<uint64_t> x360Ambiguous;
 unsigned draws = 0,headlightDraws=0,headlightBudgetSkipped=0,sunPoolSuppressed=0,sunCalls=0,sunStyled=0,visualLookDraws=0;
 void ResetDrawBudgets(){draws=headlightDraws=windowDraws=windowChecks=emissiveDraws=0;}
 unsigned sunLayerCalls=0,sunLayerSuppressed=0;
@@ -571,6 +579,14 @@ void ApplyLampStates() {
     if(changed) { streetSelections.clear(); framePackets.clear(); Log("Lamp state: disabled owners=%zu",disabledOwners.size()); }
 }
 void Reload() {
+    x360WorldGain=std::clamp(ReadFloat(L"WorldLightGain",.72f,L"X360Lighting"),0.f,2.f);
+    x360VehicleGain=std::clamp(ReadFloat(L"VehicleLightGain",.82f,L"X360Lighting"),0.f,2.f);
+    x360HeadGain=std::clamp(ReadFloat(L"HeadlightGain",.75f,L"X360Lighting"),0.f,2.f);
+    x360FlareGain=std::clamp(ReadFloat(L"FlareGain",.70f,L"X360Lighting"),0.f,2.f);
+    x360EmissionGain=std::clamp(ReadFloat(L"EmissiveGain",.78f,L"X360Lighting"),0.f,2.f);
+    x360NightTint[0]=std::clamp(ReadFloat(L"NightRed",.80f,L"X360Lighting"),0.f,2.f);
+    x360NightTint[1]=std::clamp(ReadFloat(L"NightGreen",.90f,L"X360Lighting"),0.f,2.f);
+    x360NightTint[2]=std::clamp(ReadFloat(L"NightBlue",1.15f,L"X360Lighting"),0.f,2.f);
     cfg.frontendLighting=GetPrivateProfileIntW(L"FrontendLighting",L"Enabled",1,iniPath.c_str())!=0;
     cfg.frontendStrength=std::clamp(ReadFloat(L"EnvironmentStrength",.65f,L"FrontendLighting"),0.f,1.f);
     cfg.frontendFade=std::clamp(ReadFloat(L"FadeSeconds",.35f,L"FrontendLighting"),0.f,5.f);
@@ -866,10 +882,55 @@ ShaderInfo GetShader(IDirect3DDevice9* device) {
     auto found = shaderCache.find(hash);
     if (found != shaderCache.end()) { objectCache.emplace(shader,found->second); return found->second; }
     ShaderInfo info = ParseShader(code, hash);
+    if(x360Active&&!worldHashes.count(hash)&&!carHashes.count(hash)&&!emissiveHashes.count(hash)){
+        auto it=x360Receivers.find(X360ShaderCatalog::InstructionHash(code.data(),code.size()));
+        if(it!=x360Receivers.end())info=it->second.info;
+    }
     shaderCache.emplace(hash, info);
     objectCache.emplace(shader,info);
     if (cfg.diagnostics) Log("VS %08X WVP=c%d (%s) LocalWorld=c%d (%s) worldResource=%d carResource=%d", hash, info.wvp.reg, info.wvp.columns ? "columns" : "rows", info.world.reg, info.world.columns ? "columns" : "rows", worldHashes.count(hash) ? 1 : 0,carHashes.count(hash)?1:0);
     return info;
+}
+void DiscoverX360Shaders(){
+    x360Receivers.clear();x360Ambiguous.clear();
+    const auto marker=gameRoot+L"scripts\\X360Stuff.asi";
+    const DWORD attr=GetFileAttributesW(marker.c_str());
+    const unsigned mode=GetPrivateProfileIntW(L"Compatibility",L"Xbox360",1,iniPath.c_str());
+    x360Active=mode==2||(mode==1&&attr!=INVALID_FILE_ATTRIBUTES&&!(attr&FILE_ATTRIBUTE_DIRECTORY));
+    if(!x360Active)return;
+    struct Effect {const wchar_t* name;bool car;};
+    const Effect effects[]={{L"world.fx.o",false},{L"worldnormalmap.fx.o",false},
+        {L"worldreflect.fx.o",false},{L"glassreflectshader.fx.o",false},{L"trees.fx.o",false},
+        {L"car.fx.o",true},{L"carnormalmap.fx.o",true}};
+    for(const auto& effect:effects){
+        std::wstring path=gameRoot+L"FX\\COMPILED\\"+effect.name;
+        FILE* file=nullptr;if(_wfopen_s(&file,path.c_str(),L"rb")||!file)continue;
+        if(fseek(file,0,SEEK_END)){fclose(file);continue;}
+        long length=ftell(file);
+        if(length<=0||length>4*1024*1024||fseek(file,0,SEEK_SET)){fclose(file);continue;}
+        std::vector<BYTE> bytes(static_cast<size_t>(length));
+        bool read=fread(bytes.data(),1,bytes.size(),file)==bytes.size();fclose(file);
+        if(!read)continue;
+        X360ShaderCatalog::Scan(bytes.data(),bytes.size(),[&](const unsigned char* p,size_t n){
+            std::vector<DWORD> code(n/4);memcpy(code.data(),p,n);
+            uint32_t hash=2166136261u;for(DWORD w:code){hash^=w;hash*=16777619u;}
+            ShaderInfo info=ParseShader(code,hash);
+            if(info.wvp.reg<0||info.eye<0||(effect.car?info.carMin<0:(info.ambient<0&&info.diffuse<0)))return;
+            const uint64_t key=X360ShaderCatalog::InstructionHash(code.data(),code.size());
+            if(!key||x360Ambiguous.count(key))return;
+            auto old=x360Receivers.find(key);
+            if(old!=x360Receivers.end()){
+                const auto& a=old->second.info;
+                if(old->second.car!=effect.car||a.wvp.reg!=info.wvp.reg||a.wvp.columns!=info.wvp.columns||
+                   a.world.reg!=info.world.reg||a.world.columns!=info.world.columns||a.eye!=info.eye||
+                   a.ambient!=info.ambient||a.diffuse!=info.diffuse||a.carMin!=info.carMin||a.carRange!=info.carRange||
+                   a.carSpecMin!=info.carSpecMin||a.carSpecRange!=info.carSpecRange||a.carPower!=info.carPower){
+                    x360Receivers.erase(old);x360Ambiguous.insert(key);return;
+                }
+            }else x360Receivers.emplace(key,X360Receiver{info,effect.car});
+        });
+    }
+    for(const auto& item:x360Receivers)(item.second.car?carHashes:worldHashes).insert(item.second.info.hash);
 }
 void DiscoverWorldShaders() {
     HMODULE module = GetModuleHandleW(nullptr);
@@ -895,6 +956,7 @@ void DiscoverWorldShaders() {
             if (ParseShader(code,hash).wvp.reg>=0 && (car?carHashes:emissive?emissiveHashes:worldHashes).insert(hash).second) Log("%s resource %ls: shader %08X",car?"Car":emissive?"Emissive":"World",name,hash);
         }
     }
+    DiscoverX360Shaders();
     Log("World shader candidates from named resources: %zu",worldHashes.size());
     Log("Vehicle shader candidates from named resources: %zu",carHashes.size());
     rainShaderHashes.clear();
@@ -1611,7 +1673,7 @@ void DrawLampFlares(IDirect3DDevice9* d) {
             float w=clip[3]-t*(view->vp[12]*dx+view->vp[13]*dy+view->vp[14]*dz);
             if(w>.1f&&std::isfinite(z/w))nz=std::min(nz,z/w);
         }
-        float strength=std::clamp(factor*cfg.flareIntensity*std::min(1.f,intensity)*fade*.25f,0.f,1.f);
+        float strength=std::clamp(factor*cfg.flareIntensity*X360Gain(x360FlareGain)*std::min(1.f,intensity)*fade*.25f,0.f,1.f);
         if(strength<1.f/255.f)return;
         if(!identity){uint32_t bits[3];memcpy(bits,&px,4);memcpy(bits+1,&py,4);memcpy(bits+2,&pz,4);identity=((static_cast<uint64_t>(bits[0])*1099511628211ull^bits[1])*1099511628211ull^bits[2])|0x8000000000000000ull;}
         auto channel=[&](int i){return static_cast<DWORD>(std::clamp(color[i],0.f,1.f)*255);};
@@ -2027,6 +2089,13 @@ template<class ReplayCall> void Replay(IDirect3DDevice9* d, D3DPRIMITIVETYPE typ
         lights[75][0]=limits[0];
         lights[34][2]=limits[1];
     }
+    if(x360Active&&!cfg.testTint){
+        const float local=vehicle?x360VehicleGain:x360WorldGain;
+        for(unsigned i=0;i<streetCount;++i)lights[LightColor(i)][3]*=local;
+        for(unsigned i=0;i<headlightCount;++i)lights[51+i][3]*=x360HeadGain;
+        lights[75][0]*=local;
+        lights[34][2]*=x360HeadGain;
+    }
     ReplayState state(d,cfg.fastState,cfg.testTint,streetPass?LightRegisterCount:76);
     if (!state.Capture()) { ++counters.failure; return; }
     if(cfg.shadowSafeReplay&&nativeStencil) {
@@ -2180,6 +2249,7 @@ void OnDeviceDestroyed(IDirect3DDevice9* d) {
 #include "SavedLights.h"
 #include "NativeLampState.h"
 #include "NativeHeadlights.h"
+#include "X360Sun.h"
 #include "DeviceForwarder.h"
 HRESULT STDMETHODCALLTYPE CreateDevice(IDirect3D9* d3d, UINT adapter, D3DDEVTYPE type, HWND window, DWORD flags, D3DPRESENT_PARAMETERS* params, IDirect3DDevice9** device) {
     HRESULT hr = originalCreateDevice(d3d,adapter,type,window,flags,params,device);
