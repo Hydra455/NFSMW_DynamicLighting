@@ -44,3 +44,19 @@
 - Adjustable light colors, radius, intensity and flare size.
 - Fully customizable timecycles and VisualLook parameters.
 - Configurable moon, vehicle lighting and frontend lighting.
+
+### Xbox 360 Stuff Pack Compatibility Update
+
+MW Dynamic Lighting now supports the Xbox 360 Stuff Pack v4.2, bringing dynamic lighting and extended timecycles to its enhanced graphics while preserving the original Xbox 360 shaders, materials and rendering effects.
+
+**What's new:**
+
+- Compatibility with Xbox 360 world and vehicle shaders.
+- Dynamic streetlights, headlights, tunnel lighting and vehicle illumination.
+- Improved nighttime lighting balance with a cooler, Carbon-inspired atmosphere.
+- Adjusted light flares, bloom and building emissive intensity.
+- Compatibility with Xbox 360 adaptive exposure and visual treatment.
+- Sun and sunlight shadows disabled during nighttime.
+- Automatic detection of the Xbox 360 Stuff Pack.
+- Separate lighting settings for Xbox 360 users.
+- Verified compatibility with the Xbox 360 `STREAML2RA.BUN`.
