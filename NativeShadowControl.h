@@ -1,10 +1,13 @@
 #pragma once
+#include "X360ShadowLayout.h"
 
 namespace NativeShadows {
 struct Variant {
     IDirect3DPixelShader9* replacement=nullptr;
     UINT strength=0;
     bool overlay=false;
+    int x360Reg=-1;
+    bool x360Screen=false;
 };
 std::unordered_map<IDirect3DPixelShader9*,Variant> variants;
 std::unordered_set<uint32_t> overlayHashes;
@@ -57,6 +60,11 @@ void DiscoverOverlays() {
 bool Night() {
     if(!cfg.enabled)return false;
     if(cfg.disableShadowsAlways)return true;
+    if(x360Active){
+        if(NativeTOD::IsFrontend())return false;
+        return cfg.disableShadowsAtNight&&(cfg.forceNight||
+            (NativeTOD::clockValid?IsNightClock(NativeTOD::lastGameTime):shadowNight));
+    }
     return cfg.disableShadowsAtNight&&(cfg.forceNight||shadowNight);
 }
 
@@ -157,6 +165,13 @@ Variant Build(IDirect3DDevice9* d,IDirect3DPixelShader9* shader) {
     if(FAILED(shader->GetFunction(nullptr,&bytes))||bytes<16||bytes>262144||bytes%4)return {};
     std::vector<DWORD> code(bytes/4);
     if(FAILED(shader->GetFunction(code.data(),&bytes)))return {};
+    if(x360Active){
+        const int reg=X360ShadowLayout::Register(code.data(),code.size());
+        if(reg>=0){Variant result{};result.x360Reg=reg;return result;}
+        if(code.size()==45&&Hash(code.data(),code.size())==0x458bc77eu){
+            Variant result{};result.x360Screen=true;return result;
+        }
+    }
     if(overlayHashes.count(Hash(code.data(),code.size()))) {
         Variant result{};result.overlay=true;return result;
     }
@@ -236,6 +251,29 @@ template<class Call> HRESULT Draw(IDirect3DDevice9* d,Call call) {
         found=variants.emplace(original,variant).first;
     }
     const Variant& variant=found->second;
+    if(variant.x360Screen&&cfg.disableShadowOverlays&&backWidth&&backHeight&&targetWidth==backWidth&&targetHeight==backHeight){
+        DWORD stencil=0,depth=1,write=0;
+        if(SUCCEEDED(d->GetRenderState(D3DRS_STENCILENABLE,&stencil))&&stencil&&
+           SUCCEEDED(d->GetRenderState(D3DRS_ZWRITEENABLE,&depth))&&!depth&&
+           SUCCEEDED(d->GetRenderState(D3DRS_COLORWRITEENABLE,&write))&&
+           SUCCEEDED(d->SetRenderState(D3DRS_COLORWRITEENABLE,0))){
+            const HRESULT hr=call();
+            d->SetRenderState(D3DRS_COLORWRITEENABLE,write);original->Release();
+            if(SUCCEEDED(hr))++shadowOverlaySuppressed;
+            return hr;
+        }
+    }
+    if(variant.x360Reg>=0){
+        float saved[4]{},disabled[4]{};
+        const UINT reg=static_cast<UINT>(variant.x360Reg);
+        if(FAILED(d->GetPixelShaderConstantF(reg,saved,1))){original->Release();return call();}
+        memcpy(disabled,saved,sizeof(disabled));disabled[0]=0.f;
+        if(FAILED(d->SetPixelShaderConstantF(reg,disabled,1))){original->Release();return call();}
+        const HRESULT hr=call();
+        d->SetPixelShaderConstantF(reg,saved,1);original->Release();
+        if(SUCCEEDED(hr))++shadowBypassed;
+        return hr;
+    }
     if(variant.overlay&&cfg.disableShadowOverlays) {
         ++shadowOverlaySuppressed;original->Release();return D3D_OK;
     }

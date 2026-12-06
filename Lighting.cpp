@@ -109,7 +109,7 @@ struct Settings {
     float vehicleDepthBias=0.000001f;
 };
 Settings cfg;
-namespace NativeTOD { VehicleMaterial CurrentVehicleMaterial(); float BuildingEmissionFactor(); float MoonFactor(); bool IsFrontend(); void RestoreMoonGateColors(float ambient[4],float diffuse[4]); }
+namespace NativeTOD { VehicleMaterial CurrentVehicleMaterial(); float BuildingEmissionFactor(); float MoonFactor(); bool IsFrontend(); extern bool clockValid; extern float lastGameTime; void RestoreMoonGateColors(float ambient[4],float diffuse[4]); }
 std::wstring iniPath, shaderFolder, hotPath, gameRoot;
 using Create9Fn = IDirect3D9* (WINAPI*)(UINT);
 using CreateDeviceFn = HRESULT (STDMETHODCALLTYPE*)(IDirect3D9*, UINT, D3DDEVTYPE, HWND, DWORD, D3DPRESENT_PARAMETERS*, IDirect3DDevice9**);
