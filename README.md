@@ -45,18 +45,47 @@
 - Fully customizable timecycles and VisualLook parameters.
 - Configurable moon, vehicle lighting and frontend lighting.
 
-### Xbox 360 Stuff Pack Compatibility Update
+# Xbox 360 Compatibility Update - Patch Fix v1.2
 
-MW Dynamic Lighting now supports the Xbox 360 Stuff Pack v4.2, bringing dynamic lighting and extended timecycles to its enhanced graphics while preserving the original Xbox 360 shaders, materials and rendering effects.
+This update introduces compatibility with the Xbox 360 Stuff Pack, allowing the Dynamic Lighting mod to work alongside its improved shaders, textures, materials and environment effects.
 
-**What's new:**
+### Added
 
-- Compatibility with Xbox 360 world and vehicle shaders.
-- Dynamic streetlights, headlights, tunnel lighting and vehicle illumination.
-- Improved nighttime lighting balance with a cooler, Carbon-inspired atmosphere.
-- Adjusted light flares, bloom and building emissive intensity.
-- Compatibility with Xbox 360 adaptive exposure and visual treatment.
-- Sun and sunlight shadows disabled during nighttime.
 - Automatic detection of the Xbox 360 Stuff Pack.
-- Separate lighting settings for Xbox 360 users.
-- Verified compatibility with the Xbox 360 `STREAML2RA.BUN`.
+- Support for Xbox 360 world, vehicle, vegetation and terrain shaders.
+- Dynamic lighting support for Xbox 360 grass.
+- Per-pixel grass illumination from streetlights and vehicle headlights.
+- Streetlight illumination on player, traffic, police and AI vehicles.
+- Vehicle-to-vehicle headlight illumination.
+- Xbox 360-specific lighting and material adjustments.
+- Separate grass, vehicle, headlight and environment lighting intensity settings.
+- Compatibility with the existing Xbox 360 visual treatment and HDR effects.
+
+### Fixed
+
+- Environment shadows remaining visible during nighttime.
+- Player and traffic headlights not illuminating other vehicles.
+- Streetlights not illuminating vehicle surfaces.
+- Dynamic lighting not affecting grass.
+- Overexposed grass near light sources.
+- Excessive lighting from overlapping light sources.
+- Abrupt lighting transitions between grass patches.
+- Incorrect shader transformations and material responses.
+- Sun visibility during nighttime.
+- Rendering compatibility with Xbox 360 shaders.
+
+### Removed
+
+- Unwanted daytime shadows during nighttime.
+- Artificial brightness applied to dark grass textures.
+- Excessive grass lighting accumulation.
+- Unnecessary additional grass rendering passes.
+
+### Improved
+
+- Nighttime color balance.
+- Streetlight and headlight intensity.
+- Grass lighting falloff to better match road surfaces.
+- Vehicle diffuse and specular lighting.
+- Rendering stability and light selection.
+- Compatibility with the original PC version.
