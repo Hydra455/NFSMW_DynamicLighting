@@ -112,17 +112,17 @@ public:
     HRESULT STDMETHODCALLTYPE DrawPrimitive(D3DPRIMITIVETYPE a,UINT b,UINT c) override {
         X360Sun::Scope sun(real);
         if(NativeTOD::IsFrontend())return NativeVisualLook::Draw(real,[&]{return FrontendLighting::Draw(real,[&]{return real->DrawPrimitive(a,b,c);});});
-        ++counters.dp; Report(); HRESULT hr=SkyDiagnostics::Draw(real,c,[&]{return NativeVisualLook::Draw(real,[&]{return NativeShadows::Draw(real,[&]{return real->DrawPrimitive(a,b,c);});});});
+        ++counters.dp; Report(); HRESULT hr=SkyDiagnostics::Draw(real,c,[&]{return NativeVisualLook::Draw(real,[&]{return NativeShadows::Draw(real,[&]{return DrawX360Grass(real,a,[&]{return real->DrawPrimitive(a,b,c);});});});});
         if (SUCCEEDED(hr)){if(c)ObserveRainDraw(real);Replay(real,a,[&]{return real->DrawPrimitive(a,b,c);});} return hr;
     }
     HRESULT STDMETHODCALLTYPE DrawIndexedPrimitive(D3DPRIMITIVETYPE a,INT b,UINT c,UINT d,UINT e,UINT f) override {
         X360Sun::Scope sun(real);
         if(NativeTOD::IsFrontend())return NativeVisualLook::Draw(real,[&]{return FrontendLighting::Draw(real,[&]{return real->DrawIndexedPrimitive(a,b,c,d,e,f);});});
-        ++counters.dip; Report(); HRESULT hr=SkyDiagnostics::Draw(real,f,[&]{return NativeVisualLook::Draw(real,[&]{return NativeShadows::Draw(real,[&]{return real->DrawIndexedPrimitive(a,b,c,d,e,f);});});});
+        ++counters.dip; Report(); HRESULT hr=SkyDiagnostics::Draw(real,f,[&]{return NativeVisualLook::Draw(real,[&]{return NativeShadows::Draw(real,[&]{return DrawX360Grass(real,a,[&]{return real->DrawIndexedPrimitive(a,b,c,d,e,f);},b,c,d);});});});
         if (SUCCEEDED(hr)){if(f)ObserveRainDraw(real);Replay(real,a,[&]{return real->DrawIndexedPrimitive(a,b,c,d,e,f);},b,c,d);} return hr;
     }
-    HRESULT STDMETHODCALLTYPE DrawPrimitiveUP(D3DPRIMITIVETYPE a,UINT b,const void* c,UINT d) override { X360Sun::Scope sun(real); if(NativeTOD::IsFrontend())return NativeVisualLook::Draw(real,[&]{return real->DrawPrimitiveUP(a,b,c,d);}); HRESULT hr=SkyDiagnostics::Draw(real,b,[&]{return NativeVisualLook::Draw(real,[&]{return NativeShadows::Draw(real,[&]{return real->DrawPrimitiveUP(a,b,c,d);});});});if(SUCCEEDED(hr)&&b)ObserveRainDraw(real);return hr; }
-    HRESULT STDMETHODCALLTYPE DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE a,UINT b,UINT c,UINT d,const void* e,D3DFORMAT f,const void* g,UINT h) override { X360Sun::Scope sun(real); if(NativeTOD::IsFrontend())return NativeVisualLook::Draw(real,[&]{return real->DrawIndexedPrimitiveUP(a,b,c,d,e,f,g,h);}); HRESULT hr=SkyDiagnostics::Draw(real,d,[&]{return NativeVisualLook::Draw(real,[&]{return NativeShadows::Draw(real,[&]{return real->DrawIndexedPrimitiveUP(a,b,c,d,e,f,g,h);});});});if(SUCCEEDED(hr)&&d)ObserveRainDraw(real);return hr; }
+    HRESULT STDMETHODCALLTYPE DrawPrimitiveUP(D3DPRIMITIVETYPE a,UINT b,const void* c,UINT d) override { X360Sun::Scope sun(real); if(NativeTOD::IsFrontend())return NativeVisualLook::Draw(real,[&]{return real->DrawPrimitiveUP(a,b,c,d);}); HRESULT hr=SkyDiagnostics::Draw(real,b,[&]{return NativeVisualLook::Draw(real,[&]{return NativeShadows::Draw(real,[&]{return DrawX360Grass(real,a,[&]{return real->DrawPrimitiveUP(a,b,c,d);});});});});if(SUCCEEDED(hr)&&b)ObserveRainDraw(real);return hr; }
+    HRESULT STDMETHODCALLTYPE DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE a,UINT b,UINT c,UINT d,const void* e,D3DFORMAT f,const void* g,UINT h) override { X360Sun::Scope sun(real); if(NativeTOD::IsFrontend())return NativeVisualLook::Draw(real,[&]{return real->DrawIndexedPrimitiveUP(a,b,c,d,e,f,g,h);}); HRESULT hr=SkyDiagnostics::Draw(real,d,[&]{return NativeVisualLook::Draw(real,[&]{return NativeShadows::Draw(real,[&]{return DrawX360Grass(real,a,[&]{return real->DrawIndexedPrimitiveUP(a,b,c,d,e,f,g,h);});});});});if(SUCCEEDED(hr)&&d)ObserveRainDraw(real);return hr; }
     HR(ProcessVertices,(UINT a,UINT b,UINT c,IDirect3DVertexBuffer9* d,IDirect3DVertexDeclaration9* e,DWORD f),(a,b,c,d,e,f))
     HR(CreateVertexDeclaration,(const D3DVERTEXELEMENT9* a,IDirect3DVertexDeclaration9** b),(a,b))
     HR(SetVertexDeclaration,(IDirect3DVertexDeclaration9* a),(a))

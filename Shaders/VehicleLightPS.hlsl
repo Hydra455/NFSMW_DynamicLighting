@@ -42,7 +42,8 @@ float4 main(float3 p : TEXCOORD0
             float3 l=delta*rsqrt(max(d2,1e-10));
             float ndl=saturate(dot(n,l));
             float glossy=pow(saturate(dot(n,Unit(l+view))),vehicleSettings.z)*ndl;
-            sum+=lightColorIntensity[i].rgb*lightColorIntensity[i].a*att*att*(ndl*vehicleSettings.x+glossy*vehicleSettings.y);
+            float response=lerp(att*att,att,exposureSettings.w);
+            sum+=lightColorIntensity[i].rgb*lightColorIntensity[i].a*response*((ndl+exposureSettings.w*.08)*vehicleSettings.x+glossy*vehicleSettings.y);
         }
     }
 #ifndef COMPACT_LIGHTS
@@ -57,13 +58,14 @@ float4 main(float3 p : TEXCOORD0
             float3 l=delta*rsqrt(max(d2,1e-10));
             float ndl=saturate(dot(n,l));
             float glossy=pow(saturate(dot(n,Unit(l+view))),vehicleSettings.z)*ndl;
-            sum+=light.rgb*light.a*att*att*(ndl*vehicleSettings.x+glossy*vehicleSettings.y);
+            float response=lerp(att*att,att,exposureSettings.w);
+            sum+=light.rgb*light.a*response*((ndl+exposureSettings.w*.08)*vehicleSettings.x+glossy*vehicleSettings.y);
         }
     }
 #endif
 #ifdef TEXTURED
     float4 albedo=tex2D(diffuseTexture,uv);
-    sum*=albedo.rgb*surfaceSettings.y;
+    sum*=lerp(albedo.rgb,max(albedo.rgb,.22),exposureSettings.w)*surfaceSettings.y;
 #else
     sum*=surfaceSettings.y;
 #endif

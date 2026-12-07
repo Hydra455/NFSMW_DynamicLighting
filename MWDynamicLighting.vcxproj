@@ -27,6 +27,8 @@ copy /Y "$(ProjectDir)Shaders\SkySun\*.dds" "$(OutDir)MWDynamicLighting\SkySun\"
     <ClInclude Include="SkySun.h" />
     <ClInclude Include="X360Sun.h" />
     <ClInclude Include="X360ShaderCatalog.h" />
+    <ClInclude Include="X360GrassShader.h" />
+    <None Include="Tools\TestX360GrassShader.cpp" />
     <ClInclude Include="X360Composite.h" />
     <ClInclude Include="X360ShadowLayout.h" />
     <None Include="Tools\TestX360ShaderCatalog.cpp" />

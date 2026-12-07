@@ -26,10 +26,11 @@
 #include "FrontendLightingMath.h"
 #include "RearLightMath.h"
 #include "X360ShaderCatalog.h"
+#include "X360GrassShader.h"
 
 namespace {
 struct MatrixInfo { int reg = -1; bool columns = false; };
-struct ShaderInfo { MatrixInfo wvp, world; uint32_t hash = 0; int eye=-1,ambient=-1,diffuse=-1; int carMin=-1,carRange=-1,carSpecMin=-1,carSpecRange=-1,carPower=-1; };
+struct ShaderInfo { MatrixInfo wvp, world; uint32_t hash = 0; int eye=-1,ambient=-1,diffuse=-1; int carMin=-1,carRange=-1,carSpecMin=-1,carSpecRange=-1,carPower=-1; int screen=-1,view=-1; bool x360=false,grass=false; };
 struct LampProfile { bool enabled=true,alwaysOn=false; float radius=18,color[4]{1,.85f,.65f,1.5f}; float flareScale=.5f; };
 struct Settings {
     bool frontendLighting=true;
@@ -181,11 +182,20 @@ void ObserveRainDraw(IDirect3DDevice9* device){
 unsigned texturedReplays=0,neutralReplays=0;
 std::unordered_map<uint32_t, ShaderInfo> shaderCache;
 std::unordered_map<IDirect3DVertexShader9*, ShaderInfo> objectCache;
+std::unordered_map<IDirect3DVertexShader9*, IDirect3DVertexShader9*> grassShaders;
+std::unordered_map<IDirect3DVertexShader9*, IDirect3DVertexShader9*> grassVertexFallback;
+std::unordered_map<IDirect3DPixelShader9*, IDirect3DPixelShader9*> grassPixelShaders;
+std::unordered_map<IDirect3DPixelShader9*, uint64_t> grassPixelIdentity;
 std::unordered_set<uint32_t> worldHashes;
 std::unordered_set<uint32_t> emissiveHashes;
 std::unordered_set<uint32_t> carHashes;
 bool x360Active=false;
 float x360WorldGain=.72f,x360VehicleGain=.82f,x360HeadGain=.75f,x360FlareGain=.70f,x360EmissionGain=.78f;
+float x360StreetVehicleGain=1.6f,x360StreetVehicleCap=.35f;
+float x360GrassGain=.10f,x360GrassHeadGain=.15f,x360GrassCap=.045f;
+bool x360ReceiverDiagnostics=false;
+unsigned x360GrassAdditiveDraws=0;float x360GrassMinLayerScale=1.f;
+struct X360ReceiverStats { unsigned grass=0,grassTransform=0,grassNoLights=0,grassVS=0,grassPS=0,grassConstants=0,grassDraw=0,grassFailed=0,vehicleStreetCandidates=0,vehicleStreetEmpty=0,vehicleStreetDraw=0,grassCalls=0,grassPixelMatches=0,vehiclePointDraws=0,grassFallbackDraws=0,grassFallbackRejected=0; HRESULT vsResult=0,psResult=0,drawResult=0,fallbackResult=0; uint64_t grassPSHash=0; float vehicleMaxEnergy=0; } x360Stats;
 float x360NightTint[3]{.80f,.90f,1.15f};
 float X360Gain(float value){return x360Active?value:1.f;}
 struct X360Receiver {ShaderInfo info;bool car;};
@@ -423,7 +433,7 @@ void FinalizeHeadlights() {
         activeHeadlights.push_back(beam);++it;
     }
 }
-struct ViewReference { float vp[16],inverse[16],eye[3]; UINT width,height; unsigned frame,hits; uintptr_t target; };
+struct ViewReference { float vp[16],inverse[16],eye[3]; UINT width,height; unsigned frame,hits; uintptr_t target; float inverseView[16]; bool hasView; };
 std::vector<ViewReference> references;
 std::vector<ViewReference> stableReferences;
 std::unordered_map<uintptr_t,ViewReference> frameVehicleReferences;
@@ -581,6 +591,12 @@ void ApplyLampStates() {
 void Reload() {
     x360WorldGain=std::clamp(ReadFloat(L"WorldLightGain",.72f,L"X360Lighting"),0.f,2.f);
     x360VehicleGain=std::clamp(ReadFloat(L"VehicleLightGain",.82f,L"X360Lighting"),0.f,2.f);
+    x360StreetVehicleGain=std::clamp(ReadFloat(L"StreetVehicleGain",1.6f,L"X360Lighting"),0.f,4.f);
+    x360StreetVehicleCap=std::clamp(ReadFloat(L"StreetVehicleCap",.35f,L"X360Lighting"),0.f,1.f);
+    x360GrassGain=std::clamp(ReadFloat(L"GrassLightGain",.10f,L"X360Lighting"),0.f,2.f);
+    x360GrassHeadGain=std::clamp(ReadFloat(L"GrassHeadlightGain",.15f,L"X360Lighting"),0.f,2.f);
+    x360GrassCap=std::clamp(ReadFloat(L"GrassMaxContribution",.045f,L"X360Lighting"),0.f,1.f);
+    x360ReceiverDiagnostics=GetPrivateProfileIntW(L"X360Lighting",L"ReceiverDiagnostics",0,iniPath.c_str())!=0;
     x360HeadGain=std::clamp(ReadFloat(L"HeadlightGain",.75f,L"X360Lighting"),0.f,2.f);
     x360FlareGain=std::clamp(ReadFloat(L"FlareGain",.70f,L"X360Lighting"),0.f,2.f);
     x360EmissionGain=std::clamp(ReadFloat(L"EmissiveGain",.78f,L"X360Lighting"),0.f,2.f);
@@ -840,6 +856,8 @@ ShaderInfo ParseShader(const std::vector<DWORD>& code, uint32_t hash) {
             if (nameOff >= length || typeOff > length || length-typeOff < 16 || !memchr(table+nameOff, 0, length-nameOff)) continue;
             if (U16(entry+4) != 2) continue;
             const char* name = reinterpret_cast<const char*>(table+nameOff);
+            if (!_stricmp(name,"ScreenOffset")&&U16(entry+8)==1&&U16(entry+6)<256&&U16(table+typeOff)==1&&U16(table+typeOff+6)==4) result.screen=U16(entry+6);
+            if (!_stricmp(name,"WorldView")&&U16(entry+8)==3&&U16(entry+6)<=253&&U16(table+typeOff)==3&&U16(table+typeOff+4)==4&&U16(table+typeOff+6)==4) result.view=U16(entry+6);
             if (!_stricmp(name,"LocalEyePos") && U16(entry+8)>=1 && U16(entry+6)<256) result.eye=U16(entry+6);
             if (U16(entry+8)>=1 && U16(entry+6)<256) {
                 if (!_stricmp(name,"AmbientColour")) result.ambient=U16(entry+6);
@@ -882,9 +900,13 @@ ShaderInfo GetShader(IDirect3DDevice9* device) {
     auto found = shaderCache.find(hash);
     if (found != shaderCache.end()) { objectCache.emplace(shader,found->second); return found->second; }
     ShaderInfo info = ParseShader(code, hash);
-    if(x360Active&&!worldHashes.count(hash)&&!carHashes.count(hash)&&!emissiveHashes.count(hash)){
-        auto it=x360Receivers.find(X360ShaderCatalog::InstructionHash(code.data(),code.size()));
+    if(x360Active){
+        const auto key=X360ShaderCatalog::InstructionHash(code.data(),code.size());
+        auto it=x360Receivers.find(key);
         if(it!=x360Receivers.end())info=it->second.info;
+        // All supplied grass programs use these same registers, including
+        // when the game strips CTAB or loads its compiled effect indirectly.
+        if(X360GrassShader::KnownVertex(key)){info.grass=true;info.x360=true;info.wvp={0,true};info.eye=11;info.diffuse=13;info.screen=10;info.world={};}
     }
     shaderCache.emplace(hash, info);
     objectCache.emplace(shader,info);
@@ -898,10 +920,10 @@ void DiscoverX360Shaders(){
     const unsigned mode=GetPrivateProfileIntW(L"Compatibility",L"Xbox360",1,iniPath.c_str());
     x360Active=mode==2||(mode==1&&attr!=INVALID_FILE_ATTRIBUTES&&!(attr&FILE_ATTRIBUTE_DIRECTORY));
     if(!x360Active)return;
-    struct Effect {const wchar_t* name;bool car;};
+    struct Effect {const wchar_t* name;bool car;bool grass=false;};
     const Effect effects[]={{L"world.fx.o",false},{L"worldnormalmap.fx.o",false},
         {L"worldreflect.fx.o",false},{L"glassreflectshader.fx.o",false},{L"trees.fx.o",false},
-        {L"car.fx.o",true},{L"carnormalmap.fx.o",true}};
+        {L"car.fx.o",true},{L"carnormalmap.fx.o",true},{L"grass.fx.o",false,true}};
     for(const auto& effect:effects){
         std::wstring path=gameRoot+L"FX\\COMPILED\\"+effect.name;
         FILE* file=nullptr;if(_wfopen_s(&file,path.c_str(),L"rb")||!file)continue;
@@ -915,13 +937,17 @@ void DiscoverX360Shaders(){
             std::vector<DWORD> code(n/4);memcpy(code.data(),p,n);
             uint32_t hash=2166136261u;for(DWORD w:code){hash^=w;hash*=16777619u;}
             ShaderInfo info=ParseShader(code,hash);
-            if(info.wvp.reg<0||info.eye<0||(effect.car?info.carMin<0:(info.ambient<0&&info.diffuse<0)))return;
+            info.x360=true;info.grass=effect.grass;
+            // The low-detail world normal-map technique has no LocalEyePos;
+            // its validated WVP still provides the camera position.
+            const bool lowDetail=!wcscmp(effect.name,L"worldnormalmap.fx.o")&&info.eye<0&&info.diffuse>=0&&info.screen>=0;
+            if(info.wvp.reg<0||(!lowDetail&&info.eye<0)||(effect.car?info.carMin<0:(info.ambient<0&&info.diffuse<0)))return;
             const uint64_t key=X360ShaderCatalog::InstructionHash(code.data(),code.size());
             if(!key||x360Ambiguous.count(key))return;
             auto old=x360Receivers.find(key);
             if(old!=x360Receivers.end()){
                 const auto& a=old->second.info;
-                if(old->second.car!=effect.car||a.wvp.reg!=info.wvp.reg||a.wvp.columns!=info.wvp.columns||
+                if(old->second.car!=effect.car||a.grass!=info.grass||a.screen!=info.screen||a.view!=info.view||a.wvp.reg!=info.wvp.reg||a.wvp.columns!=info.wvp.columns||
                    a.world.reg!=info.world.reg||a.world.columns!=info.world.columns||a.eye!=info.eye||
                    a.ambient!=info.ambient||a.diffuse!=info.diffuse||a.carMin!=info.carMin||a.carRange!=info.carRange||
                    a.carSpecMin!=info.carSpecMin||a.carSpecRange!=info.carSpecRange||a.carPower!=info.carPower){
@@ -1131,16 +1157,28 @@ bool PlausibleWorldEye(const float eye[3]) {
     for(const auto& beam:activeHeadlights)if(EyeDistanceSquared(eye,beam.vehicleCenter)<350.f*350.f)return true;
     return false;
 }
+bool ReadX360View(IDirect3DDevice9* d,const ShaderInfo& shader,float view[16]) {
+    if(!shader.x360||shader.view<0||FAILED(d->GetVertexShaderConstantF(shader.view,view,3)))return false;
+    view[12]=view[13]=view[14]=0;view[15]=1;
+    for(int i=0;i<12;++i)if(!std::isfinite(view[i]))return false;
+    return true;
+}
+void CaptureX360View(IDirect3DDevice9* d,const ShaderInfo& shader,ViewReference& ref) {
+    if(ref.hasView)return;
+    float view[16]{};if(!ReadX360View(d,shader,view))return;
+    float error=0;for(int r=0;r<3;++r){float v=view[r*4+3];for(int c=0;c<3;++c)v+=view[r*4+c]*ref.eye[c];error+=v*v;}
+    if(error<16.f)ref.hasView=Invert4(view,ref.inverseView);
+}
 void RememberView(IDirect3DDevice9* d,const ShaderInfo& shader,const float* wvp,const float* world,const float eye[3]) {
     if(shader.world.reg>=0 || !targetIdentity || !PlausibleWorldEye(eye))return;
-    for(auto& ref:references) if(ref.target==targetIdentity&&memcmp(ref.vp,wvp,64)==0) { ++ref.hits; return; }
+    for(auto& ref:references) if(ref.target==targetIdentity&&memcmp(ref.vp,wvp,64)==0) { ++ref.hits; CaptureX360View(d,shader,ref); return; }
     if(references.size()>=64) return;
     ShaderInfo cameraShader=shader; cameraShader.eye=-1;
     float derived[3]; if(!CameraPosition(d,cameraShader,wvp,world,derived)) return;
     float error=0; for(int k=0;k<3;++k) { float v=eye[k]-derived[k]; error+=v*v; } if(error>100) return;
     ViewReference ref{}; if(!Invert4(wvp,ref.inverse)) return;
     memcpy(ref.vp,wvp,64); memcpy(ref.eye,eye,12); ref.width=targetWidth;ref.height=targetHeight;ref.frame=frameIndex;ref.target=targetIdentity;ref.hits=1;
-    references.push_back(ref);
+    CaptureX360View(d,shader,ref);references.push_back(ref);
 }
 void FinalizeViews() {
     std::vector<ViewReference> next;
@@ -1161,20 +1199,24 @@ bool VehicleWorld(IDirect3DDevice9* d,const ShaderInfo& shader,const float wvp[1
         ShaderInfo derived=shader;derived.eye=-1;derived.world.reg=-1;
         if(!CameraPosition(d,derived,wvp,world,localEye))return false;
     }
-    for(int k=0;k<3;++k) if(!std::isfinite(localEye[k])) return false;
+    float matrixEye[3]{};ShaderInfo derived=shader;derived.eye=-1;derived.world.reg=-1;
+    const bool matrixEyeValid=shader.x360&&CameraPosition(d,derived,wvp,world,matrixEye);
+    for(int k=0;k<3;++k) if(!std::isfinite(localEye[k])) {if(!matrixEyeValid)return false;memcpy(localEye,matrixEye,12);break;}
     if(shader.world.reg>=0) {
         if(!Matrix(d,shader.world,world)) return false;
         for(int k=0;k<3;++k) eye[k]=world[k*4]*localEye[0]+world[k*4+1]*localEye[1]+world[k*4+2]*localEye[2]+world[k*4+3];
         return true;
     }
+    float nativeView[16]{};const bool hasNativeView=ReadX360View(d,shader,nativeView);
     float best=1e9f; bool found=false;ViewReference chosen{};
     auto examine=[&](const ViewReference* views,size_t count,float penalty) {
     for(size_t index=0;index<count;++index) {
         const auto& ref=views[index];
         if(frameIndex-ref.frame>2 || ref.target!=targetIdentity || ref.width!=targetWidth || ref.height!=targetHeight) continue;
         if(ref.hits<4)continue;
-        float model[16]{};
-        for(int r=0;r<4;++r) for(int c=0;c<4;++c) { double v=0; for(int k=0;k<4;++k) v+=static_cast<double>(ref.inverse[r*4+k])*wvp[k*4+c]; model[r*4+c]=static_cast<float>(v); }
+        for(int attempt=0;attempt<(hasNativeView&&ref.hasView?2:1);++attempt){
+        float model[16]{};const float* left=attempt?ref.inverseView:ref.inverse;const float* right=attempt?nativeView:wvp;
+        for(int r=0;r<4;++r) for(int c=0;c<4;++c) { double v=0; for(int k=0;k<4;++k) v+=static_cast<double>(left[r*4+k])*right[k*4+c]; model[r*4+c]=static_cast<float>(v); }
         bool valid=true; for(float v:model) if(!std::isfinite(v)) valid=false;
         if(!valid || fabsf(model[12])>.03f || fabsf(model[13])>.03f || fabsf(model[14])>.03f || fabsf(model[15]-1)>.05f) continue;
         for(int r=0;r<3;++r) { float n=0; for(int c=0;c<3;++c)n+=model[r*4+c]*model[r*4+c]; if(n<.45f||n>2.25f) valid=false; }
@@ -1185,9 +1227,13 @@ bool VehicleWorld(IDirect3DDevice9* d,const ShaderInfo& shader,const float wvp[1
         if(!valid) continue;
         float error=0;
         for(int k=0;k<3;++k) { float x=model[k*4]*localEye[0]+model[k*4+1]*localEye[1]+model[k*4+2]*localEye[2]+model[k*4+3]-ref.eye[k]; error+=x*x; }
+        // A projection-derived eye alone cannot distinguish stale camera
+        // references. Use it only with a current-frame X360 reference.
+        if(matrixEyeValid&&ref.frame==frameIndex){float alt=0;for(int k=0;k<3;++k){float x=model[k*4]*matrixEye[0]+model[k*4+1]*matrixEye[1]+model[k*4+2]*matrixEye[2]+model[k*4+3]-ref.eye[k];alt+=x*x;}error=std::min(error,alt);}
         if(error>100) continue;
-        float score=error+penalty+4.f/static_cast<float>(ref.hits);
+        float score=error+penalty+4.f/static_cast<float>(ref.hits)+(hasNativeView&&ref.hasView&&!attempt?.25f:0.f);
         if(score<best) { best=score; memcpy(world,model,64); memcpy(eye,ref.eye,12); chosen=ref;found=true; }
+        }
     }
     };
     auto latched=frameVehicleReferences.find(targetIdentity);
@@ -1216,7 +1262,7 @@ bool ResolveWorldDraw(IDirect3DDevice9* d,const ShaderInfo& shader,const float w
     if(!current&&previous&&consistent&&EyeDistanceSquared(candidate,previous->eye)<25.f*25.f) {
         ViewReference ref{};if(Invert4(wvp,ref.inverse)) {
             memcpy(ref.vp,wvp,64);memcpy(ref.eye,candidate,12);ref.width=targetWidth;ref.height=targetHeight;ref.frame=frameIndex;ref.target=targetIdentity;ref.hits=4;
-            current=&frameVehicleReferences.emplace(targetIdentity,ref).first->second;
+            CaptureX360View(d,shader,ref);current=&frameVehicleReferences.emplace(targetIdentity,ref).first->second;
         }
     }
     if(!current&&!previous) {
@@ -1918,6 +1964,19 @@ bool LightingConfigurationChanged() {
 void Report() {
     DWORD now = GetTickCount();
     if (now-lastReload < 2000) return;
+    if(x360ReceiverDiagnostics&&x360Active){
+        FILE* file=nullptr;const auto path=iniPath+L".receivers.txt";
+        if(!_wfopen_s(&file,path.c_str(),L"w")&&file){
+            fprintf(file,"MW Dynamic Lighting v0.80 X360 receiver status\nframe=%u catalog=%zu target=%ux%u back=%ux%u lampFactor=%.3f\n",frameIndex,x360Receivers.size(),targetWidth,targetHeight,backWidth,backHeight,lampFactor);
+            fprintf(file,"grass lightGain=%.3f headlightGain=%.3f maxContribution=%.3f\n",x360GrassGain,x360GrassHeadGain,x360GrassCap);
+            fprintf(file,"grass additiveLayers=%u minimumLayerScale=%.4f\n",x360GrassAdditiveDraws,x360GrassMinLayerScale);
+            fprintf(file,"grass dispatchCalls=%u pixelMatches=%u vehiclePointDraws=%u\n",x360Stats.grassCalls,x360Stats.grassPixelMatches,x360Stats.vehiclePointDraws);
+            fprintf(file,"grass vertexFallbackDraws=%u fallbackRejected=%u fallbackHRESULT=%08X\n",x360Stats.grassFallbackDraws,x360Stats.grassFallbackRejected,(unsigned)x360Stats.fallbackResult);
+            fprintf(file,"grass matches=%u transformRejected=%u noLights=%u vsRejected=%u psRejected=%u constantsRejected=%u draws=%u failed=%u\nVS HRESULT=%08X PS HRESULT=%08X draw HRESULT=%08X PS fingerprint=%016llX\n",x360Stats.grass,x360Stats.grassTransform,x360Stats.grassNoLights,x360Stats.grassVS,x360Stats.grassPS,x360Stats.grassConstants,x360Stats.grassDraw,x360Stats.grassFailed,(unsigned)x360Stats.vsResult,(unsigned)x360Stats.psResult,(unsigned)x360Stats.drawResult,(unsigned long long)x360Stats.grassPSHash);
+            fprintf(file,"vehicle candidates=%u noTransform=%u streetCandidates=%u streetEmpty=%u streetDraws=%u headlightDraws=%u maxStreetEnergy=%.4f\n",vehicleCandidates,vehicleNoTransform,x360Stats.vehicleStreetCandidates,x360Stats.vehicleStreetEmpty,x360Stats.vehicleStreetDraw,headlightCarReplays,x360Stats.vehicleMaxEnergy);
+            fclose(file);
+        }
+    }
     if (cfg.diagnostics) Log("2s DX9: DIP=%u DP=%u Present=%u BeginScene=%u EndScene=%u OtherDevice=%u World=%u NoShader=%u State=%u Position=%u Matrix=%u Replay=%u Failed=%u",counters.dip,counters.dp,counters.present,counters.begin,counters.end,counters.otherDevice,counters.world,counters.noShader,counters.rejectedState,counters.rejectedPosition,counters.rejectedMatrix,counters.replay,counters.failure);
     if (cfg.diagnostics) Log("Optimization: Offscreen=%u BoundsCulled=%u BoundsUnknown=%u BudgetSkipped=%u Cache=%zu Target=%ux%u Back=%ux%u",counters.offscreen,counters.bounds,counters.boundsUnknown,counters.budget,boundsCache.size(),targetWidth,targetHeight,backWidth,backHeight);
     if (cfg.diagnostics&&cfg.streets) Log("StreetLights: database=%zu active=%u camera=%.2f %.2f %.2f noNearby=%u",streetLamps.size(),latestActive,latestEye[0],latestEye[1],latestEye[2],counters.noStreet);
@@ -1974,6 +2033,7 @@ template<class ReplayCall> void Replay(IDirect3DDevice9* d, D3DPRIMITIVETYPE typ
     if (!cfg.testTint && (IsSmallTarget()||(cfg.mainSceneOnly&&backWidth&&backHeight&&!MainTarget()))) { ++counters.offscreen; return; }
     ShaderInfo shader = GetShader(d);
     if (!shader.hash) { ++counters.noShader; return; }
+    if(shader.grass)return; // Native grass shells keep their original geometry and blending.
     bool vehicle=carHashes.count(shader.hash)!=0;
     if(vehicle&&!cfg.vehicles&&!cfg.testTint)return;
     const bool worldAccepted=worldHashes.count(shader.hash)!=0;
@@ -2042,6 +2102,7 @@ template<class ReplayCall> void Replay(IDirect3DDevice9* d, D3DPRIMITIVETYPE typ
             if(!overlap) {streetCount=0;++counters.bounds;}
         }
         headlightCount=HeadlightConstants(selection,lights,vehicle||localObject,vehicle,haveReceiver?envelope:-1.f);
+        if(vehicle&&x360Active){++x360Stats.vehicleStreetCandidates;if(!streetCount)++x360Stats.vehicleStreetEmpty;for(unsigned i=0;i<streetCount;++i)x360Stats.vehicleMaxEnergy=std::max(x360Stats.vehicleMaxEnergy,lights[LightColor(i)][3]);}
         if(receiverWeight<1.f){
             for(unsigned i=0;i<streetCount;++i)lights[LightColor(i)][3]*=receiverWeight;
             for(unsigned i=0;i<headlightCount;++i)lights[51+i][3]*=receiverWeight;
@@ -2088,14 +2149,20 @@ template<class ReplayCall> void Replay(IDirect3DDevice9* d, D3DPRIMITIVETYPE typ
         const auto limits=VehicleContributionLimits(cfg.streetVehicleMax,cfg.headlightVehicleMax,vehicleMaterial.total);
         lights[75][0]=limits[0];
         lights[34][2]=limits[1];
+        if(x360Active&&shader.x360&&cfg.streetVehicleMax>0.f&&vehicleMaterial.total>0.f){
+            lights[75][0]=std::min(x360StreetVehicleCap,cfg.streetVehicleMax*x360StreetVehicleGain);
+            lights[75][3]=1.f;
+        }
     }
     if(x360Active&&!cfg.testTint){
-        const float local=vehicle?x360VehicleGain:x360WorldGain;
+        const float local=vehicle?x360StreetVehicleGain:x360WorldGain;
         for(unsigned i=0;i<streetCount;++i)lights[LightColor(i)][3]*=local;
         for(unsigned i=0;i<headlightCount;++i)lights[51+i][3]*=x360HeadGain;
-        lights[75][0]*=local;
+        if(!vehicle||!shader.x360)lights[75][0]*=local;
         lights[34][2]*=x360HeadGain;
     }
+    float replayWvp[16];memcpy(replayWvp,wvp,64);
+    if(shader.x360&&shader.screen>=0&&!cfg.testTint){float offset[4]{};if(SUCCEEDED(d->GetVertexShaderConstantF(shader.screen,offset,1))&&std::isfinite(offset[0])&&std::isfinite(offset[1])&&fabsf(offset[0])<.1f&&fabsf(offset[1])<.1f)for(int c=0;c<4;++c){replayWvp[c]+=offset[0]*wvp[12+c];replayWvp[4+c]+=offset[1]*wvp[12+c];}}
     ReplayState state(d,cfg.fastState,cfg.testTint,streetPass?LightRegisterCount:76);
     if (!state.Capture()) { ++counters.failure; return; }
     if(cfg.shadowSafeReplay&&nativeStencil) {
@@ -2106,19 +2173,33 @@ template<class ReplayCall> void Replay(IDirect3DDevice9* d, D3DPRIMITIVETYPE typ
         }
     }
     auto renderPass=[&](bool headlights) {
-    IDirect3DPixelShader9* plain=headlights?(vehicle?headlightCarPS:headlightPS):(vehicle?carPS:lightPS);
-    IDirect3DPixelShader9* material=headlights?(vehicle?texturedHeadlightCarPS:texturedHeadlightPS):(vehicle?texturedCarPS:texturedWorldPS);
+    const bool pointStreet=!headlights&&x360Active&&vehicle&&!cfg.testTint&&streetCount&&headlightCarPS;
+    const bool spot=headlights||pointStreet;
+    IDirect3DPixelShader9* plain=spot?(vehicle?headlightCarPS:headlightPS):(vehicle?carPS:lightPS);
+    IDirect3DPixelShader9* material=spot?(vehicle?texturedHeadlightCarPS:texturedHeadlightPS):(vehicle?texturedCarPS:texturedWorldPS);
     bool useTexture=textured&&material;
     if(cutout&&!useTexture) { ++counters.rejectedState; return; }
     auto pixel=cfg.testTint?tintPS:(useTexture?material:plain);
     if(!pixel) { ++counters.failure; return; }
+    float savedHead[27][4]{};unsigned pointCount=0;
+    if(pointStreet){
+        memcpy(savedHead,&lights[32][0],sizeof(savedHead));
+        std::array<unsigned,MaxReceiverLights> order{};for(unsigned i=0;i<streetCount;++i)order[i]=i;
+        const float center[3]{world[3],world[7],world[11]};
+        auto score=[&](unsigned i){const float* p=lights[LightPosition(i)];const float* c=lights[LightColor(i)];float distance=sqrtf(EyeDistanceSquared(center,p));return c[3]*std::clamp(1.f-distance/std::max(p[3],.1f),0.f,1.f);};
+        std::sort(order.begin(),order.begin()+streetCount,[&](unsigned a,unsigned b){float x=score(a),y=score(b);return x==y?a<b:x>y;});
+        for(unsigned i=0;i<std::min(streetCount,8u);++i){unsigned k=order[i];if(lights[LightColor(k)][3]<=0)continue;memcpy(lights[35+pointCount],lights[LightPosition(k)],16);memset(lights[43+pointCount],0,16);lights[43+pointCount][3]=-2.f;memcpy(lights[51+pointCount],lights[LightColor(k)],16);++pointCount;}
+        lights[34][2]=std::min(x360StreetVehicleCap,cfg.streetVehicleMax*x360StreetVehicleGain);
+        lights[34][3]=cfg.headlightFalloff;
+    }
     lights[34][1]=cfg.independentLighting?(useTexture?cfg.textureGain:(vehicle?cfg.vehicleAlbedo:cfg.worldAlbedo)):1.f;
-    lights[33][3]=static_cast<float>(headlightCount);
+    if(pointStreet)lights[34][1]=std::max(lights[34][1],.8f);
+    lights[33][3]=static_cast<float>(pointStreet?pointCount:headlightCount);
     bool ok = cfg.testTint ? SUCCEEDED(d->SetPixelShader(pixel)) : (SUCCEEDED(d->SetVertexShader(useTexture?texturedVS:lightVS)) && SUCCEEDED(d->SetPixelShader(pixel)) &&
-        SUCCEEDED(d->SetVertexShaderConstantF(0,wvp,4)) && SUCCEEDED(d->SetVertexShaderConstantF(4,world,4)) &&
-        SUCCEEDED(d->SetPixelShaderConstantF(headlights?32:0,&lights[headlights?32:0][0],headlights?27:35)));
-    if(ok&&!cfg.testTint&&!headlights)ok=SUCCEEDED(d->SetPixelShaderConstantF(75,&lights[75][0],LightRegisterCount-75));
-    if(ok&&!cfg.testTint&&!headlights)ok=SUCCEEDED(d->SetPixelShaderConstantF(59,&lights[59][0],2));
+        SUCCEEDED(d->SetVertexShaderConstantF(0,replayWvp,4)) && SUCCEEDED(d->SetVertexShaderConstantF(4,world,4)) &&
+        SUCCEEDED(d->SetPixelShaderConstantF(spot?32:0,&lights[spot?32:0][0],spot?27:35)));
+    if(ok&&!cfg.testTint&&!spot)ok=SUCCEEDED(d->SetPixelShaderConstantF(75,&lights[75][0],LightRegisterCount-75));
+    if(ok&&!cfg.testTint&&(!spot||pointStreet))ok=SUCCEEDED(d->SetPixelShaderConstantF(59,&lights[59][0],2));
     bool relaxed=!cfg.testTint&&(cfg.relaxedReplayDepth||vehicle);
     float configuredBias=vehicle?std::max(cfg.vehicleDepthBias,cfg.relaxedReplayDepth?cfg.worldDepthBias:0.f):cfg.worldDepthBias;
     const float clipBias[4]{relaxed&&cfg.clipReplayBias?configuredBias:0.f,0,0,0};
@@ -2139,22 +2220,121 @@ template<class ReplayCall> void Replay(IDirect3DDevice9* d, D3DPRIMITIVETYPE typ
     if (ok && SUCCEEDED(call())) {
         ++counters.replay;
         if(headlights) { ++headlightDraws; ++headlightReplays; if(vehicle)++headlightCarReplays; if(cutout)++headlightCutoutReplays; }
-        else { ++draws; if(vehicle)++vehicleDraws; }
+        else { ++draws; if(vehicle){++vehicleDraws;if(x360Active&&streetCount)++x360Stats.vehicleStreetDraw;if(pointStreet)++x360Stats.vehiclePointDraws;} }
         if(!cfg.testTint) { if(useTexture)++texturedReplays; else ++neutralReplays; }
     } else ++counters.failure;
+    if(pointStreet)memcpy(&lights[32][0],savedHead,sizeof(savedHead));
     };
     if(streetPass)renderPass(false);
     if(headPass)renderPass(true);
 }
+template<class Call> HRESULT DrawX360Grass(IDirect3DDevice9* d,D3DPRIMITIVETYPE type,Call call,INT base=0,UINT min=0,UINT count=0){
+    if(d!=owner||!x360Active||!cfg.enabled||cfg.testTint||!MainTarget()||NativeTOD::IsFrontend()||(type!=D3DPT_TRIANGLELIST&&type!=D3DPT_TRIANGLESTRIP&&type!=D3DPT_TRIANGLEFAN))return call();
+    ++x360Stats.grassCalls;
+    ShaderInfo info=GetShader(d);
+    if(!info.grass){
+        if(carHashes.count(info.hash))return call();
+        IDirect3DPixelShader9* pixel=nullptr;if(FAILED(d->GetPixelShader(&pixel))||!pixel)return call();
+        auto found=grassPixelIdentity.find(pixel);uint64_t id=0;
+        if(found!=grassPixelIdentity.end())id=found->second;
+        else {UINT bytes=0;if(SUCCEEDED(pixel->GetFunction(nullptr,&bytes))&&bytes>=8&&bytes<=65536&&bytes%4==0){std::vector<DWORD> input(bytes/4);if(SUCCEEDED(pixel->GetFunction(input.data(),&bytes)))id=X360Composite::Identify(input.data(),input.size());}if(grassPixelIdentity.size()<1024){pixel->AddRef();grassPixelIdentity.emplace(pixel,id);}}
+        pixel->Release();if(!X360GrassShader::KnownPixel(id))return call();
+        ++x360Stats.grassPixelMatches;x360Stats.grassPSHash=id;
+        // Only accept a verified native projection and diffuse texture.
+        IDirect3DBaseTexture9* texture=nullptr;bool textured=SUCCEEDED(d->GetTexture(0,&texture))&&texture&&texture->GetType()==D3DRTYPE_TEXTURE;if(texture)texture->Release();
+        if(info.wvp.reg<0||!textured){++x360Stats.grassTransform;return call();}
+    }
+    ++x360Stats.grass;
+    float wvp[16]{},world[16]{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1},eye[3]{};bool local=false;
+    if(!Matrix(d,info.wvp,wvp)){++x360Stats.grassTransform;return call();}
+    if(!ResolveWorldDraw(d,info,wvp,world,eye,local)){
+        ShaderInfo derived=info;derived.eye=-1;
+        const auto* ref=StableView();
+        if(!ref||!CameraPosition(d,derived,wvp,world,eye)||EyeDistanceSquared(eye,ref->eye)>16.f){++x360Stats.grassTransform;return call();}
+        local=false;
+    }
+    float selection[3]{eye[0],eye[1],eye[2]},envelope=-1.f;bool bounded=false;
+    if(local){selection[0]=world[3];selection[1]=world[7];selection[2]=world[11];envelope=10.f;}
+    // Static grass uses a shared camera packet so adjacent patches do not
+    // independently select different lights at their geometry boundaries.
+    float lights[LightRegisterCount][4]{};
+    unsigned street=cfg.streets?StreetConstants(selection,lights,envelope,bounded,!local&&!bounded):0;
+    unsigned head=HeadlightConstants(selection,lights,local,false,envelope);
+    if(!street&&!head){++x360Stats.grassNoLights;return call();}
+    float inv[16]{};if(!Invert4(world,inv))return call();
+    float constants[X360GrassShader::Registers][4]{};
+    constants[X360GrassShader::Registers-1][0]=1;constants[X360GrassShader::Registers-1][2]=.0001f;
+    float layerScale=1.f;DWORD blend=0,dest=0;
+    if(SUCCEEDED(d->GetRenderState(D3DRS_ALPHABLENDENABLE,&blend))&&blend&&SUCCEEDED(d->GetRenderState(D3DRS_DESTBLEND,&dest))&&dest==D3DBLEND_ONE){
+        float shellCount[4]{};float layers=8.f;
+        if(info.ambient!=20&&SUCCEEDED(d->GetVertexShaderConstantF(14,shellCount,1))&&std::isfinite(shellCount[0])&&shellCount[0]>=2.f&&shellCount[0]<=64.f)layers=shellCount[0];
+        layerScale=1.f/layers;
+        ++x360GrassAdditiveDraws;x360GrassMinLayerScale=std::min(x360GrassMinLayerScale,layerScale);
+    }
+    constants[X360GrassShader::Registers-1][3]=x360GrassCap*layerScale;
+    unsigned slot=0;
+    auto add=[&](const float* p,const float* color,const float* direction,float gain){
+        if(slot>=X360GrassShader::Slots||p[3]<=0||color[3]<=0)return;
+        float* pos=constants[slot*3],*rgb=constants[slot*3+1],*dir=constants[slot*3+2];
+        for(int k=0;k<3;++k){pos[k]=inv[k*4]*p[0]+inv[k*4+1]*p[1]+inv[k*4+2]*p[2]+inv[k*4+3];rgb[k]=std::clamp(color[k]*color[3]*gain,0.f,.45f)*layerScale;if(direction)dir[k]=inv[k*4]*direction[0]+inv[k*4+1]*direction[1]+inv[k*4+2]*direction[2];}
+        pos[3]=1.f/p[3];dir[3]=direction?direction[3]:-1.f;rgb[3]=1.f/std::max(.001f,1.f-dir[3]);if(!direction)rgb[3]=1;
+        ++slot;
+    };
+    // Street packets reserve slots for rear/siren lights and are not sorted
+    // by distance. Select the strongest relevant lights for this surface.
+    std::array<unsigned,MaxReceiverLights> order{};for(unsigned i=0;i<street;++i)order[i]=i;
+    auto score=[&](unsigned i){const float* p=lights[LightPosition(i)];const float* c=lights[LightColor(i)];float dx=selection[0]-p[0],dy=selection[1]-p[1],dz=local||bounded?selection[2]-p[2]:0.f;float distance=std::max(0.f,sqrtf(dx*dx+dy*dy+dz*dz)-std::max(0.f,envelope));return c[3]/(1.f+distance/std::max(p[3],.1f));};
+    std::sort(order.begin(),order.begin()+street,[&](unsigned a,unsigned b){float x=score(a),y=score(b);return x==y?a<b:x>y;});
+    for(unsigned i=0;i<std::min(street,head?4u:6u);++i){unsigned k=order[i];add(lights[LightPosition(k)],lights[LightColor(k)],nullptr,x360WorldGain*x360GrassGain);}
+    for(unsigned i=0;i<head&&slot<X360GrassShader::Slots;++i)add(lights[35+i],lights[51+i],lights[43+i],x360HeadGain*x360GrassHeadGain);
+    if(!slot)return call();
+    IDirect3DVertexShader9* original=nullptr;if(FAILED(d->GetVertexShader(&original))||!original)return call();
+    auto it=grassShaders.find(original);
+    if(it==grassShaders.end()){
+        IDirect3DVertexShader9* replacement=nullptr;UINT bytes=0;
+        x360Stats.vsResult=E_FAIL;
+        if(SUCCEEDED(original->GetFunction(nullptr,&bytes))&&bytes>=8&&bytes<=65536&&bytes%4==0){std::vector<DWORD> input(bytes/4),output;if(SUCCEEDED(original->GetFunction(input.data(),&bytes))&&X360GrassShader::BuildVertex(input,output))x360Stats.vsResult=d->CreateVertexShader(output.data(),&replacement);}
+        it=grassShaders.emplace(original,replacement).first;
+    }
+    if(!it->second){++x360Stats.grassVS;original->Release();return call();}
+    IDirect3DPixelShader9* nativePS=nullptr;if(FAILED(d->GetPixelShader(&nativePS))||!nativePS){++x360Stats.grassPS;original->Release();return call();}
+    auto ps=grassPixelShaders.find(nativePS);
+    if(ps==grassPixelShaders.end()){
+        UINT bytes=0;IDirect3DPixelShader9* replacement=nullptr;
+        x360Stats.psResult=E_FAIL;
+        if(SUCCEEDED(nativePS->GetFunction(nullptr,&bytes))&&bytes>=8&&bytes<=65536&&bytes%4==0){std::vector<DWORD> input(bytes/4),output;if(SUCCEEDED(nativePS->GetFunction(input.data(),&bytes))){x360Stats.grassPSHash=X360Composite::Identify(input.data(),input.size());if(X360GrassShader::BuildPixel(input,output))x360Stats.psResult=d->CreatePixelShader(output.data(),&replacement);}}
+        nativePS->AddRef();ps=grassPixelShaders.emplace(nativePS,replacement).first;
+    }
+    float saved[X360GrassShader::Registers][4]{};
+    if(!ps->second){
+        ++x360Stats.grassPS;
+        // A driver may reject a patched pixel program. Keep the native
+        // pixel program and its original textures/opacity in that case.
+        auto fallback=grassVertexFallback.find(original);
+        if(fallback==grassVertexFallback.end()){
+            IDirect3DVertexShader9* replacement=nullptr;UINT bytes=0;x360Stats.fallbackResult=E_FAIL;
+            if(SUCCEEDED(original->GetFunction(nullptr,&bytes))&&bytes>=8&&bytes<=65536&&bytes%4==0){std::vector<DWORD> input(bytes/4),output;if(SUCCEEDED(original->GetFunction(input.data(),&bytes))&&X360GrassShader::Build(input,output))x360Stats.fallbackResult=d->CreateVertexShader(output.data(),&replacement);}
+            fallback=grassVertexFallback.emplace(original,replacement).first;
+        }
+        if(!fallback->second||FAILED(d->GetVertexShaderConstantF(X360GrassShader::First,&saved[0][0],X360GrassShader::Registers))){++x360Stats.grassFallbackRejected;nativePS->Release();original->Release();return call();}
+        bool ok=SUCCEEDED(d->SetVertexShaderConstantF(X360GrassShader::First,&constants[0][0],X360GrassShader::Registers))&&SUCCEEDED(d->SetVertexShader(fallback->second));
+        HRESULT hr=E_FAIL;if(ok){hr=call();if(SUCCEEDED(hr))++x360Stats.grassFallbackDraws;else ++x360Stats.grassFallbackRejected;}else ++x360Stats.grassFallbackRejected;
+        d->SetVertexShader(original);d->SetVertexShaderConstantF(X360GrassShader::First,&saved[0][0],X360GrassShader::Registers);nativePS->Release();original->Release();return ok&&SUCCEEDED(hr)?hr:call();
+    }
+    if(FAILED(d->GetPixelShaderConstantF(X360GrassShader::PixelFirst,&saved[0][0],X360GrassShader::Registers))){++x360Stats.grassConstants;nativePS->Release();original->Release();return call();}
+    bool ok=SUCCEEDED(d->SetPixelShaderConstantF(X360GrassShader::PixelFirst,&constants[0][0],X360GrassShader::Registers))&&SUCCEEDED(d->SetVertexShader(it->second))&&SUCCEEDED(d->SetPixelShader(ps->second));
+    HRESULT hr=E_FAIL;if(ok){hr=call();x360Stats.drawResult=hr;if(SUCCEEDED(hr))++x360Stats.grassDraw;else ++x360Stats.grassFailed;}else ++x360Stats.grassConstants;
+    d->SetPixelShader(nativePS);d->SetVertexShader(original);d->SetPixelShaderConstantF(X360GrassShader::PixelFirst,&saved[0][0],X360GrassShader::Registers);nativePS->Release();original->Release();return ok&&SUCCEEDED(hr)?hr:call();
+}
 HRESULT STDMETHODCALLTYPE Draw(IDirect3DDevice9* d, D3DPRIMITIVETYPE type, INT base, UINT min, UINT vertices, UINT start, UINT primitives) {
     ++counters.dip; Report();
-    HRESULT hr = NativeShadows::Draw(d,[&]{return originalDraw(d,type,base,min,vertices,start,primitives);});
+    HRESULT hr = NativeShadows::Draw(d,[&]{return DrawX360Grass(d,type,[&]{return originalDraw(d,type,base,min,vertices,start,primitives);},base,min,vertices);});
     if (SUCCEEDED(hr)) Replay(d,type,[&] { return originalDraw(d,type,base,min,vertices,start,primitives); });
     return hr;
 }
 HRESULT STDMETHODCALLTYPE DrawPrimitive(IDirect3DDevice9* d, D3DPRIMITIVETYPE type, UINT start, UINT primitives) {
     ++counters.dp; Report();
-    HRESULT hr = NativeShadows::Draw(d,[&]{return originalDrawPrimitive(d,type,start,primitives);});
+    HRESULT hr = NativeShadows::Draw(d,[&]{return DrawX360Grass(d,type,[&]{return originalDrawPrimitive(d,type,start,primitives);});});
     if (SUCCEEDED(hr)) Replay(d,type,[&] { return originalDrawPrimitive(d,type,start,primitives); });
     return hr;
 }
@@ -2238,6 +2418,10 @@ void OnDeviceDestroyed(IDirect3DDevice9* d) {
     for(auto& item:diffuseSamplerCache)item.first->Release();
     diffuseSamplerCache.clear();
     references.clear(); stableReferences.clear();frameVehicleReferences.clear();ClearHeadlights();
+    for(auto& item:grassShaders)if(item.second)item.second->Release();grassShaders.clear();
+    for(auto& item:grassVertexFallback)if(item.second)item.second->Release();grassVertexFallback.clear();
+    for(auto& item:grassPixelShaders){item.first->Release();if(item.second)item.second->Release();}grassPixelShaders.clear();
+    for(auto& item:grassPixelIdentity)item.first->Release();grassPixelIdentity.clear();
     for (auto& item : objectCache) item.first->Release();
     objectCache.clear(); ClearBounds(); compileAttempted=false; owner=nullptr;
 }

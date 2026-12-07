@@ -2,6 +2,10 @@ float4 cameraPosition : register(c32);
 float4 vehicleSettings : register(c33);
 float4 surfaceSettings : register(c34);
 #include "HeadlightCommon.hlsl"
+#ifdef VEHICLE_RECEIVER
+float4 pointMoonDirection : register(c59);
+float4 pointMoonColor : register(c60);
+#endif
 #ifdef TEXTURED
 sampler2D diffuseTexture : register(s0);
 #endif
@@ -25,10 +29,17 @@ float4 main(float3 p : TEXCOORD0
         if(h<vehicleSettings.w)
             sum+=EvaluateHeadlight(p,n,view,headlightPosition[h],headlightDirection[h],headlightColor[h]);
     }
+#ifdef VEHICLE_RECEIVER
+    bool pointPass=vehicleSettings.w>0 && headlightDirection[0].w < -1.5;
+    if(pointPass && pointMoonDirection.w>0) {
+        float incidence=saturate(dot(n,pointMoonDirection.xyz));
+        sum+=pointMoonColor.rgb*pointMoonDirection.w*(.12+.88*incidence)*vehicleSettings.x;
+    }
+#endif
 #ifdef TEXTURED
     float4 albedo=tex2D(diffuseTexture,uv);
 #ifdef VEHICLE_RECEIVER
-    sum*=albedo.rgb;
+    sum*=pointPass?max(albedo.rgb,.22):albedo.rgb;
 #else
     sum*=albedo.rgb;
 #endif
